@@ -79,7 +79,7 @@ docker compose -f docker/compose.yaml logs --tail=50 -f telegram-bot
 
 Полная [инструкция с командами для Windows и VPS](docker/README.md) находится рядом со скриптами выкладки. Скрипты готовят отдельного пользователя `deploy`, каталог `/opt/ablaki-tg-bot`, права SSH, `.env` и тома. Приложению по-прежнему нужны только три параметра; настройки подключения GitHub хранятся отдельно.
 
-Push в master проверяет код, публикует Docker-образ по SHA и автоматически выкатывает его на production. При ошибке сборки или тестов серверный этап не запускается. Pull request выполняет только проверки. Настроенный сервер можно отдельно проверить без запуска polling:
+Push в `master` с изменением приложения, конфигурации или скриптов запускает проверки, публикацию Docker-образа по SHA и выкладку на production. Если весь push меняет только `docs/`, `agreements/`, Markdown в корне (включая `PLAN.md`), `docker/README.md`, `project/README.md` или `.gitignore`, workflow пропускает сборку образа и выкладку. При ошибке сборки или тестов серверный этап не запускается. Pull request выполняет только проверки. Настроенный сервер можно отдельно проверить без запуска polling:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\docker\check.ps1
