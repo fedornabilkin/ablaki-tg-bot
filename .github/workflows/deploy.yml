@@ -26,8 +26,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  changes:
+    name: Check push for application changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+      - id: diff
+        if: github.event_name == 'push'
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          docs_only=false
+          if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD &&
+             git diff --quiet --no-renames "$PUSH_BEFORE" HEAD -- . \
+               ':(exclude)docs' ':(exclude)agreements' ':(top,exclude,glob)*.md' \
+               ':(exclude)docker/README.md' ':(exclude)project/README.md' ':(exclude).gitignore'; then
+            docs_only=true
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build and publish Docker image
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
