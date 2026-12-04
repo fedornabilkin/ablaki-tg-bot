@@ -175,9 +175,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\docker\check.ps1 -Operatio
 
 ```bash
 cd /opt/ablaki-tg-bot
-export IMAGE_TAG=$(cat .current)
-docker compose --env-file /dev/null -f "releases/$IMAGE_TAG/compose.deploy.yaml" ps
-docker compose --env-file /dev/null -f "releases/$IMAGE_TAG/compose.deploy.yaml" logs --tail=60 telegram-bot
+release_sha=$(cat .current)
+export IMAGE_TAG="$release_sha"
+if [ -s "releases/$release_sha/image.digest" ]; then IMAGE_TAG="$release_sha@$(cat "releases/$release_sha/image.digest")"; fi
+docker compose --env-file /dev/null -f "releases/$release_sha/compose.deploy.yaml" ps
+docker compose --env-file /dev/null -f "releases/$release_sha/compose.deploy.yaml" logs --tail=60 telegram-bot
 ```
 
 Нужен статус `healthy`, без `another_poller`, `webhook_configured` или повторяющихся ошибок. Затем проверьте вход на сайте. `docker compose config` без `--quiet`/`--no-env-resolution` может вывести секреты — не отправляйте такой вывод в чат. Команда `down -v` удаляет состояние и здесь не нужна.
@@ -186,12 +188,18 @@ docker compose --env-file /dev/null -f "releases/$IMAGE_TAG/compose.deploy.yaml"
 
 ```bash
 cd /opt/ablaki-tg-bot
-export IMAGE_TAG=$(cat .current)
-docker compose --env-file /dev/null -f "releases/$IMAGE_TAG/compose.deploy.yaml" stop telegram-bot
+release_sha=$(cat .current)
+export IMAGE_TAG="$release_sha"
+if [ -s "releases/$release_sha/image.digest" ]; then IMAGE_TAG="$release_sha@$(cat "releases/$release_sha/image.digest")"; fi
+docker compose --env-file /dev/null -f "releases/$release_sha/compose.deploy.yaml" stop telegram-bot
 docker run --rm --network none --user 0:0 -v ablakin-telegram-bot_bot-data:/data \
   --entrypoint sh "ghcr.io/fedornabilkin/ablaki-tg-bot:$IMAGE_TAG" \
   -c 'chown 1000:1000 /data; chmod 700 /data; for file in /data/state.json /data/state.json.tmp; do if [ -f "$file" ] && [ ! -L "$file" ]; then chown 1000:1000 "$file"; chmod 600 "$file"; fi; done'
-docker compose --env-file /dev/null -f "releases/$IMAGE_TAG/compose.deploy.yaml" up -d --no-build --wait
+docker compose --env-file /dev/null -f "releases/$release_sha/compose.deploy.yaml" up -d --no-build --wait
 ```
 
 Если это первый запуск и `.current` ещё отсутствует, используйте точный SHA проверенного образа из Actions вместо `$(cat .current)`. Состояние от другого bot ID не исправляется chmod: для другого токена нужен отдельный том или восстановление подходящего состояния, а не удаление файла наугад.
+
+## Проверенный образ при частой выкладке
+
+Push в `test` проверяет приложение, сценарии переключения и собранный Docker-образ. Контейнер запускает проверку JavaScript с отключённой сетью. Токен Telegram и второй polling-процесс для этого не нужны. CI сохраняет SHA и digest проверенного образа. При продвижении того же коммита в `master` production использует этот digest. Изменившийся SHA проходит сборку и проверки заново. Сервер сверяет метку исходной версии, выполняет preflight и проверяет один работающий контейнер своего Compose-проекта. При неуспехе возвращается образ предыдущего контейнера по digest с существующим томом данных.

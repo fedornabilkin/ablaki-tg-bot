@@ -1,9 +1,9 @@
 name: Telegram bot
-run-name: Telegram bot · ${{ github.event_name == 'push' && 'deploy' || inputs.operation || 'build' }} · ${{ inputs.check_id || github.sha }}
+run-name: Telegram bot · ${{ github.ref == 'refs/heads/test' && 'test' || github.event_name == 'push' && 'deploy' || inputs.operation || 'build' }} · ${{ inputs.check_id || github.sha }}
 
 on:
   push:
-    branches: [master]
+    branches: [master, test]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   packages: write
 
 concurrency:
@@ -59,17 +60,46 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      digest: ${{ steps.image.outputs.digest }}
+      digest: ${{ steps.pinned.outputs.digest || steps.image.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
+      - name: Find a tested image of this revision
+        id: candidate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?event=push&branch=test&status=success&head_sha=$GITHUB_SHA&per_page=5"
+          run=$(gh api "$endpoint" --jq '.workflow_runs[0].id // empty') || run=''
+          if [[ "$run" =~ ^[0-9]+$ ]]; then
+            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name == "checked-image-digest" and .expired == false) | .id') || found=''
+            if [[ "$found" =~ ^[0-9]+$ ]]; then echo "run=$run" >> "$GITHUB_OUTPUT"; fi
+          fi
+      - uses: actions/download-artifact@v8
+        if: steps.candidate.outputs.run != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run }}
+          name: checked-image-digest
+          path: checked
+      - id: pinned
+        if: steps.candidate.outputs.run != ''
+        run: |
+          read -r sha digest < checked/image.txt
+          [[ "$sha" = "$GITHUB_SHA" && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
+        if: steps.pinned.outputs.digest == ''
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: project/package-lock.json
       - run: npm ci --prefix project
+        if: steps.pinned.outputs.digest == ''
       - run: npm run build --prefix project
+        if: steps.pinned.outputs.digest == ''
       - run: npm test --prefix project
+        if: steps.pinned.outputs.digest == ''
       - name: Check deployment scripts
         run: |
           for script in docker/*.sh; do bash -n "$script"; done
@@ -87,7 +117,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and publish
         id: image
-        if: github.event_name != 'pull_request'
+        if: steps.pinned.outputs.digest == ''
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -96,10 +126,39 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/ablaki-tg-bot:${{ github.sha }}
-            ghcr.io/${{ github.repository_owner }}/ablaki-tg-bot:latest
+          push: ${{ github.event_name != 'pull_request' }}
+          load: ${{ github.event_name == 'pull_request' }}
+          tags: ghcr.io/${{ github.repository_owner }}/ablaki-tg-bot:${{ github.sha }}
+      - name: Verify the image without polling Telegram
+        if: steps.pinned.outputs.digest == ''
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/ablaki-tg-bot:$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+            image="$image@$DIGEST"
+            docker pull "$image"
+          fi
+          [[ "$(docker image inspect -f '{{.Config.User}}' "$image")" == node ]]
+          [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$GITHUB_SHA" ]]
+          docker run --rm --network none --read-only --entrypoint node "$image" --check dist/main.js
+          docker run --rm --network none --read-only --entrypoint node "$image" --check dist/preflight.js
+          if [[ "$GITHUB_REF" == refs/heads/test ]]; then printf '%s %s\n' "$GITHUB_SHA" "$DIGEST" > image.txt; fi
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test'
+        with:
+          name: checked-image-digest
+          path: image.txt
+          if-no-files-found: error
+      - name: Update the production image tag
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.pinned.outputs.digest || steps.image.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/ablaki-tg-bot"
+          docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image@$DIGEST"
 
   deploy:
     name: Server ${{ github.event_name == 'push' && 'deploy' || inputs.operation }}
