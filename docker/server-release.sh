@@ -87,9 +87,12 @@ fi
 # Explicit stop avoids briefly polling the same Telegram token in two containers.
 "${compose[@]}" stop -t 45 telegram-bot
 healthy_one() {
-  local container
-  container=$("${compose[@]}" ps --status running -q telegram-bot)
-  [[ -n "$container" && "$container" != *$'\n'* && "$(docker inspect -f '{{.Image}}' "$container")" == "$(docker image inspect -f '{{.Id}}' "$image")" ]]
+  local container expected_id active_id
+  container=$("${compose[@]}" ps --status running -q telegram-bot) || return 1
+  [[ -n "$container" && "$container" != *$'\n'* ]] || return 1
+  expected_id=$(docker image inspect -f '{{.Id}}' "$image") || return 1
+  active_id=$(docker inspect -f '{{.Image}}' "$container") || return 1
+  [[ -n "$expected_id" && "$active_id" == "$expected_id" ]]
 }
 if ! "${compose[@]}" up -d --no-build --remove-orphans --wait --wait-timeout 150 || ! healthy_one; then
   echo 'New container did not become healthy. Stopping it.' >&2
