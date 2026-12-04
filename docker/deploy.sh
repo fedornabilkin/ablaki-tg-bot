@@ -5,7 +5,7 @@ set -euo pipefail
 readonly deploy_root=/opt/ablaki-tg-bot
 
 # All credentials are injected by Actions; application secrets remain on the VPS.
-for name in BOT_HOST BOT_PORT BOT_USER BOT_SSH_KEY BOT_KNOWN_HOSTS GITHUB_ACTOR GHCR_TOKEN IMAGE_TAG DEPLOY_OPERATION; do
+for name in BOT_HOST BOT_PORT BOT_USER BOT_SSH_KEY BOT_KNOWN_HOSTS GITHUB_ACTOR GHCR_TOKEN IMAGE_TAG IMAGE_DIGEST DEPLOY_OPERATION; do
   if [[ -z "${!name:-}" ]]; then
     echo "Missing deployment setting: $name" >&2
     exit 1
@@ -16,6 +16,7 @@ done
 (( 10#$BOT_PORT >= 1 && 10#$BOT_PORT <= 65535 ))
 [[ "$BOT_USER" == deploy ]]
 [[ "$IMAGE_TAG" =~ ^[a-f0-9]{40}$ ]]
+[[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
 [[ "$GITHUB_ACTOR" =~ ^[A-Za-z0-9_-]+(\[bot\])?$ ]]
 [[ "$DEPLOY_OPERATION" == check || "$DEPLOY_OPERATION" == deploy ]]
 
@@ -39,4 +40,4 @@ ssh "${ssh_options[@]}" "$BOT_USER@$BOT_HOST" \
 tar -C "$script_dir" -cf - compose.deploy.yaml server-release.sh | \
   ssh "${ssh_options[@]}" "$BOT_USER@$BOT_HOST" "umask 077; tar -xf - -C '$remote'"
 printf '%s\n' "$GHCR_TOKEN" | ssh "${ssh_options[@]}" "$BOT_USER@$BOT_HOST" \
-  "bash '$remote/server-release.sh' '$IMAGE_TAG' '$DEPLOY_OPERATION' '$GITHUB_ACTOR'"
+  "bash '$remote/server-release.sh' '$IMAGE_TAG' '$DEPLOY_OPERATION' '$GITHUB_ACTOR' '$IMAGE_DIGEST'"
